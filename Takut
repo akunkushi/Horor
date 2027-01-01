@@ -23,7 +23,7 @@ local CONFIG = { CashPath = nil, WavePath = nil }
 local DIR = "HTD_Macro"
 local CFG = DIR .. "/_settings.cfg"
 if not isfolder(DIR) then makefolder(DIR) end
-local S = { selected = "macro1", autoPlay = false, autoReplay = false, speed = 1 }
+local S = { selected = "macro1", autoPlay = false, autoReplay = false, autoMove = false, speed = 1 }
 pcall(function()
     if isfile(CFG) then
         for k, v in pairs(Http:JSONDecode(readfile(CFG))) do S[k] = v end
@@ -452,19 +452,27 @@ local function startPlay()
     local token = playToken
     refresh()
     task.spawn(function()
-        while alive() and playing and token == playToken do
-            while ended and playing and token == playToken do task.wait(0.5) end
+        local first = true
+        local function running()
+            return alive() and playing and token == playToken
+        end
+        while running() do
+            while ended and running() do task.wait(0.5) end
+            -- match berikutnya: kalau Auto Play ON, tunggu wave 1 dulu
+            if not first and S.autoPlay then
+                while running() and (ended or curWave ~= 1) do task.wait(0.2) end
+            end
+            if not running() then break end
+            first = false
             local id = matchId
             local function valid()
-                return alive() and playing and token == playToken and id == matchId and not ended
+                return running() and id == matchId and not ended
             end
             log("Mulai play: " .. S.selected)
             local ok, res = pcall(runOnce, valid)
             if not ok then log("Error play: " .. tostring(res)) task.wait(2) end
             if ok and res then log("Macro selesai, menunggu match berikutnya") end
-            while alive() and playing and token == playToken and id == matchId do
-                task.wait(0.5)
-            end
+            while running() and id == matchId do task.wait(0.5) end
             task.wait(2)
         end
     end)
@@ -554,7 +562,7 @@ local function getName()
     return n ~= "" and n or "macro1"
 end
 
-local recBtn, playBtn, autoBtn, repBtn, x2Btn, x3Btn
+local recBtn, playBtn, autoBtn, repBtn, x2Btn, x3Btn, moveBtn
 
 recBtn = button("Record", 8, 52, 138, main, function()
     if not recording then
@@ -614,8 +622,13 @@ end
 x2Btn = button("", 8, 188, 138, main, function() setSpeed(2) end)
 x3Btn = button("", 154, 188, 138, main, function() setSpeed(3) end)
 
-local box = make("ScrollingFrame", { Position = UDim2.fromOffset(8, 222),
-    Size = UDim2.fromOffset(284, 92), BackgroundColor3 = Color3.new(0, 0, 0),
+moveBtn = button("", 8, 222, 284, main, function()
+    S.autoMove = not S.autoMove
+    saveCfg() refresh()
+end)
+
+local box = make("ScrollingFrame", { Position = UDim2.fromOffset(8, 256),
+    Size = UDim2.fromOffset(284, 58), BackgroundColor3 = Color3.new(0, 0, 0),
     BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(),
     AutomaticCanvasSize = Enum.AutomaticSize.Y }, main)
 make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, box)
@@ -639,7 +652,8 @@ refresh = function()
     playBtn.BackgroundColor3 = playing and GREEN or GREY
     for b, info in pairs({ [autoBtn] = { "Auto Play", S.autoPlay },
         [repBtn] = { "Auto Replay", S.autoReplay },
-        [x2Btn] = { "Speed x2", S.speed == 2 }, [x3Btn] = { "Speed x3", S.speed == 3 } }) do
+        [x2Btn] = { "Speed x2", S.speed == 2 }, [x3Btn] = { "Speed x3", S.speed == 3 },
+        [moveBtn] = { "Auto Move", S.autoMove } }) do
         b.Text = info[1] .. (info[2] and ": ON" or ": OFF")
         b.BackgroundColor3 = info[2] and GREEN or GREY
     end
@@ -647,8 +661,67 @@ refresh = function()
         tostring(curWave or "?"), playing and stepNow or #macro, #macro)
 end
 
+---------------- AUTO MOVE (USAP ANALOG) ----------------
+local VIM = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
+local TOUCH_ID = 8 -- id sentuhan khusus agar tidak bentrok dengan jari
+
+-- titik awal sentuhan pada analog bawaan Roblox
+local function analogPoint()
+    local touchGui = PG:FindFirstChild("TouchGui")
+    if not touchGui or not touchGui.Enabled then return nil end
+    local f = touchGui:FindFirstChild("DynamicThumbstickFrame", true)
+    local fx, fy = 0.4, 0.6
+    if not (f and f.Visible) then
+        f = touchGui:FindFirstChild("ThumbstickFrame", true)
+        fx, fy = 0.5, 0.5
+    end
+    if not (f and f.Visible) then return nil end
+    local p = f.AbsolutePosition + f.AbsoluteSize * Vector2.new(fx, fy)
+    if not touchGui.IgnoreGuiInset then p += GuiService:GetGuiInset() end
+    return p
+end
+
+local function canMove()
+    return alive() and S.autoMove and not recording
+end
+
+-- atas, bawah, kiri, kanan (bolak-balik agar tidak jauh berpindah)
+local DIRS = { Vector2.new(0, -1), Vector2.new(0, 1), Vector2.new(-1, 0), Vector2.new(1, 0) }
+
+task.spawn(function()
+    local i, warned = 0, false
+    while alive() do
+        task.wait(2)
+        if canMove() then
+            local start = analogPoint()
+            if start then
+                warned = false
+                i = i % #DIRS + 1
+                local pos = start
+                local ok, err = pcall(function()
+                    VIM:SendTouchEvent(TOUCH_ID, 0, start.X, start.Y)
+                    for step = 1, 5 do
+                        task.wait(0.03)
+                        pos = start + DIRS[i] * (step * 14)
+                        VIM:SendTouchEvent(TOUCH_ID, 1, pos.X, pos.Y)
+                    end
+                    local t0 = os.clock()
+                    while canMove() and os.clock() - t0 < 0.7 do task.wait(0.05) end
+                end)
+                -- jari selalu dilepas supaya karakter tidak jalan terus
+                pcall(function() VIM:SendTouchEvent(TOUCH_ID, 2, pos.X, pos.Y) end)
+                if not ok then log("Auto Move error: " .. tostring(err)) task.wait(5) end
+            elseif not warned then
+                warned = true
+                log("Auto Move: analog tidak ditemukan")
+            end
+        end
+    end
+end)
+
 ---------------- LOOP UTAMA ----------------
-local lastPoll = 0
+local lastPoll, lastWave = 0, nil
 local hb
 hb = RunService.Heartbeat:Connect(function()
     if not alive() then hb:Disconnect() return end
@@ -662,6 +735,14 @@ hb = RunService.Heartbeat:Connect(function()
     if w and curWave and w < curWave then newMatch() end
     if w and w ~= curWave then log("Wave " .. w .. " | cash " .. tostring(c or "?")) end
     curCash, curWave = c, w
+    -- Auto Play dipicu saat wave berubah menjadi 1
+    if w and w ~= lastWave then
+        lastWave = w
+        if w == 1 and S.autoPlay and not playing and not recording then
+            log("Wave 1, Auto Play jalan")
+            startPlay()
+        end
+    end
     refresh()
 end)
 
@@ -696,8 +777,3 @@ end)
 refresh()
 log("Siap. Tekan Record sebelum place tower pertama")
 if isfile(path(S.selected)) then loadMacro(S.selected) end
-if S.autoPlay and #macro > 0 then
-    task.delay(5, function()
-        if alive() and not playing and not recording then startPlay() end
-    end)
-end
