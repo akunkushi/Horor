@@ -75,21 +75,12 @@ local function has(str, words)
     return false
 end
 
--- baca langsung dari teks yang tampil di layar
-local function findGui(isWave)
+-- baca cash langsung dari teks yang tampil di layar
+local function findCashGui()
     for _, d in ipairs(PG:GetDescendants()) do
         if (d:IsA("TextLabel") or d:IsA("TextButton")) and shown(d) then
             local text, names = clean(d.Text), chain(d)
-            if isWave then
-                if text:match("wave%s*:?%s*%d+") then
-                    return function()
-                        return d.Parent and clean(d.Text):match("wave%s*:?%s*(%d+)")
-                    end
-                elseif names:find("wave") and (text:match("^%s*%d+%s*$")
-                    or text:match("^%s*%d+%s*/%s*%d+%s*$")) then
-                    return function() return d.Parent and clean(d.Text):match("%d+") end
-                end
-            elseif text:match("^%s*%$?%s*%d[%d,%.]*%s*[km]?%s*$")
+            if text:match("^%s*%$?%s*%d[%d,%.]*%s*[km]?%s*$")
                 and has(names, { "cash", "coin", "money" })
                 and not has(names, { "price", "cost", "unit", "slot", "shop", "reward" }) then
                 return function() return d.Parent and clean(d.Text) end
@@ -98,7 +89,48 @@ local function findGui(isWave)
     end
 end
 
-local function findSource(names, isWave)
+local sources, lastScan = {}, {}
+local waveLabel, waveScan = nil, 0
+
+-- wave HANYA dibaca dari tulisan di layar, contoh "WAVE 2 / 25"
+local function waveFrom(d)
+    if not (d and d.Parent and shown(d)) then return nil end
+    local t = clean(d.Text)
+    local n = t:match("wave%s*:?%s*(%d+)%s*/%s*%d+")
+        or t:match("^%s*wave%s*:?%s*(%d+)%s*$")
+    if n then return tonumber(n) end
+    -- kalau tulisan "WAVE" dan angkanya terpisah
+    n = t:match("^%s*(%d+)%s*/%s*%d+%s*$") or t:match("^%s*(%d+)%s*$")
+    if not n then return nil end
+    if t:find("/") and chain(d):find("wave") then return tonumber(n) end
+    for _, o in ipairs(d.Parent:GetChildren()) do
+        if o ~= d and o:IsA("TextLabel")
+            and clean(o.Text):match("^%s*wave%s*:?%s*$") then
+            return tonumber(n)
+        end
+    end
+end
+
+local function readWave()
+    local v = waveFrom(waveLabel)
+    if v then return v end
+    if os.clock() - waveScan < 1 then return nil end
+    waveScan, waveLabel = os.clock(), nil
+    for _, d in ipairs(PG:GetDescendants()) do
+        if d:IsA("TextLabel") or d:IsA("TextButton") then
+            local n = waveFrom(d)
+            if n then
+                waveLabel, v = d, n
+                -- format "WAVE x / y" paling dipercaya
+                if clean(d.Text):match("wave%s*:?%s*%d+%s*/") then break end
+            end
+        end
+    end
+    return v
+end
+
+local function findCashSource()
+    local names = { "Cash", "Money", "cash", "money" }
     for _, root in ipairs({ LP, RS, workspace }) do
         for _, n in ipairs(names) do
             if root:GetAttribute(n) ~= nil then
@@ -106,37 +138,28 @@ local function findSource(names, isWave)
             end
         end
     end
-    local roots = isWave and { RS, workspace } or { LP }
-    for _, root in ipairs(roots) do
-        for _, d in ipairs(root:GetDescendants()) do
-            if d:IsA("ValueBase") and table.find(names, d.Name) then
-                return function() return d.Parent and d.Value end
-            end
+    for _, d in ipairs(LP:GetDescendants()) do
+        if d:IsA("ValueBase") and table.find(names, d.Name) then
+            return function() return d.Parent and d.Value end
         end
     end
     for _, d in ipairs(PG:GetDescendants()) do
         if d:IsA("TextLabel") or d:IsA("TextButton") then
             local key = (d.Name .. " " .. d.Parent.Name):lower()
-            if isWave then
-                if d.Text:lower():match("wave%D-%d") then
-                    return function() return d.Parent and d.Text:lower():match("wave%D-(%d+)") end
-                elseif key:find("wave") and d.Text:match("^%s*%d+") then
-                    return function() return d.Parent and d.Text end
-                end
-            elseif (key:find("cash") or key:find("money")) and d.Text:match("%d") then
+            if (key:find("cash") or key:find("money")) and d.Text:match("%d") then
                 return function() return d.Parent and d.Text end
             end
         end
     end
 end
 
-local sources, lastScan = {}, {}
 local function read(kind)
     local override = kind == "wave" and CONFIG.WavePath or kind == "cash" and CONFIG.CashPath
     if override then
         local ok, v = pcall(override)
         return ok and toNumber(v) or nil
     end
+    if kind == "wave" then return readWave() end
     if sources[kind] then
         local ok, v = pcall(sources[kind])
         local n = ok and toNumber(v)
@@ -145,9 +168,7 @@ local function read(kind)
     end
     if os.clock() - (lastScan[kind] or 0) > 2 then
         lastScan[kind] = os.clock()
-        local names = kind == "wave" and { "Wave", "CurrentWave", "wave" }
-            or { "Cash", "Money", "cash", "money" }
-        sources[kind] = findGui(kind == "wave") or findSource(names, kind == "wave")
+        sources[kind] = findCashGui() or findCashSource()
     end
 end
 
@@ -450,7 +471,7 @@ local function runOnce(valid)
         end
         while true do
             if not valid() then return false end
-            if s.wave and curWave and curWave < s.wave then
+            if s.wave and (not curWave or curWave < s.wave) then
                 waiting("#" .. i .. " menunggu wave " .. s.wave)
             elseif s.cost and s.kind ~= "sell" and curCash and curCash < s.cost then
                 waiting("#" .. i .. " menunggu cash " .. s.cost)
@@ -536,28 +557,41 @@ if oldGui then oldGui:Destroy() end
 local gui = Instance.new("ScreenGui")
 gui.Name, gui.ResetOnSpawn, gui.Parent = "HTDMacro", false, parent
 
-local function make(class, props, par)
+local BG, ITEM = Color3.fromRGB(22, 23, 28), Color3.fromRGB(40, 42, 54)
+local BLUE, GREEN = Color3.fromRGB(84, 108, 240), Color3.fromRGB(38, 145, 88)
+local RED, WHITE = Color3.fromRGB(160, 60, 50), Color3.new(1, 1, 1)
+local SOFT = Color3.fromRGB(175, 178, 190)
+
+local function corner(o, r)
+    Instance.new("UICorner", o).CornerRadius = r or UDim.new(0, 8)
+end
+
+local function make(class, x, y, w, h, par, props)
     local o = Instance.new(class)
-    for k, v in pairs(props) do o[k] = v end
-    o.Parent = par
-    if class ~= "UIListLayout" and class ~= "UICorner" then
-        Instance.new("UICorner", o).CornerRadius = UDim.new(0, 6)
+    o.Position, o.Size = UDim2.fromOffset(x, y), UDim2.fromOffset(w, h)
+    o.BorderSizePixel = 0
+    if class ~= "Frame" and class ~= "ScrollingFrame" then
+        o.Font, o.TextSize, o.TextColor3 = Enum.Font.GothamBold, 12, WHITE
     end
+    for k, v in pairs(props or {}) do o[k] = v end
+    o.Parent = par
     return o
 end
 
-local DARK, GREY = Color3.fromRGB(22, 18, 24), Color3.fromRGB(55, 48, 62)
-local RED, GREEN = Color3.fromRGB(170, 40, 50), Color3.fromRGB(40, 130, 70)
-
-local function button(text, x, y, w, par, cb)
-    local b = make("TextButton", { Text = text, Position = UDim2.fromOffset(x, y),
-        Size = UDim2.fromOffset(w, 30), BackgroundColor3 = GREY, BorderSizePixel = 0,
-        TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 12 }, par)
+local function button(text, x, y, w, h, par, cb)
+    local b = make("TextButton", x, y, w, h, par, { Text = text, BackgroundColor3 = ITEM })
+    corner(b)
     b.Activated:Connect(function()
         local ok, err = pcall(cb)
         if not ok then log("Error: " .. tostring(err)) end
     end)
     return b
+end
+
+local function label(x, y, w, h, par, text)
+    return make("TextLabel", x, y, w, h, par, { Text = text or "", BackgroundTransparency = 1,
+        TextColor3 = SOFT, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left,
+        TextWrapped = true })
 end
 
 local function draggable(handle, target)
@@ -580,11 +614,19 @@ local function draggable(handle, target)
     end)
 end
 
-local main = make("Frame", { Size = UDim2.fromOffset(300, 354), BackgroundColor3 = DARK,
-    Position = UDim2.new(0.5, -150, 0.5, -177), Visible = false, BorderSizePixel = 0 }, gui)
-local mini = make("TextButton", { Text = "HTD", Size = UDim2.fromOffset(46, 46),
-    Position = UDim2.new(0, 10, 0.4, 0), BackgroundColor3 = RED, TextSize = 13,
-    TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold }, gui)
+local main = make("Frame", 0, 0, 340, 330, gui, { BackgroundColor3 = BG, Visible = false })
+main.AnchorPoint, main.Position = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
+corner(main, UDim.new(0, 14))
+local stroke = Instance.new("UIStroke", main)
+stroke.Color, stroke.Thickness = BLUE, 2
+-- perkecil otomatis kalau layar HP pendek
+Instance.new("UIScale", main).Scale =
+    math.clamp((workspace.CurrentCamera.ViewportSize.Y - 40) / 330, 0.6, 1)
+
+local mini = make("TextButton", 10, 0, 52, 52, gui, { Text = "HTD", BackgroundColor3 = GREEN,
+    TextSize = 15 })
+mini.Position = UDim2.new(0, 10, 0.4, 0)
+corner(mini, UDim.new(1, 0))
 draggable(mini, mini)
 local downPos
 mini.InputBegan:Connect(function() downPos = mini.Position end)
@@ -594,28 +636,41 @@ mini.Activated:Connect(function()
     main.Visible, mini.Visible = true, false
 end)
 
-local title = make("TextLabel", { Text = "  Horror TD Macro", Size = UDim2.fromOffset(260, 28),
-    BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1), Active = true,
-    Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left }, main)
+local title = label(12, 6, 110, 28, main, "Horror TD")
+title.Font, title.TextSize, title.TextColor3, title.Active = Enum.Font.GothamBold, 15, WHITE, true
 draggable(title, main)
-button("_", 266, 2, 30, main, function() main.Visible, mini.Visible = false, true end)
+local status = label(122, 6, 174, 28, main)
+status.TextSize = 11
+draggable(status, main)
+button("-", 300, 6, 32, 28, main, function() main.Visible, mini.Visible = false, true end)
 
-local status = make("TextLabel", { Position = UDim2.fromOffset(8, 30), Text = "",
-    Size = UDim2.fromOffset(284, 18), BackgroundTransparency = 1, TextSize = 12,
-    TextColor3 = Color3.fromRGB(255, 210, 90), Font = Enum.Font.Code }, main)
+-- TAB
+local pages, tabs = {}, {}
+local function showTab(name)
+    for n, p in pairs(pages) do
+        p.Visible = n == name
+        tabs[n].BackgroundColor3 = n == name and BLUE or ITEM
+    end
+end
+for i, name in ipairs({ "Kontrol", "Makro", "Vote", "Misc", "Log" }) do
+    tabs[name] = button(name, 8 + (i - 1) * 65, 40, 63, 30, main, function() showTab(name) end)
+    pages[name] = make("Frame", 8, 76, 324, 228, main, { BackgroundTransparency = 1 })
+end
+local footer = label(10, 308, 320, 18, main, "Tombol '-' = minimize. Tap ikon HTD untuk membuka.")
+footer.TextSize = 10
 
-local nameBox = make("TextBox", { Text = S.selected, PlaceholderText = "nama macro",
-    Position = UDim2.fromOffset(44, 120), Size = UDim2.fromOffset(212, 30),
-    BackgroundColor3 = GREY, TextColor3 = Color3.new(1, 1, 1), TextSize = 13,
-    ClearTextOnFocus = false, Font = Enum.Font.Gotham }, main)
-local function getName()
-    local n = nameBox.Text:gsub("[^%w%-_ ]", "")
-    return n ~= "" and n or "macro1"
+local toggles = {}
+local function toggle(text, key, y, page, cb)
+    local b = button("", 0, y, 324, 30, pages[page], cb or function()
+        S[key] = not S[key]
+        saveCfg() refresh()
+    end)
+    table.insert(toggles, { b = b, text = text, key = key })
 end
 
-local recBtn, playBtn, autoBtn, repBtn, x2Btn, x3Btn, moveBtn, giftBtn, waveBtn
-
-recBtn = button("Record", 8, 52, 138, main, function()
+-- TAB KONTROL
+local recBtn, playBtn, getName
+recBtn = button("REC", 0, 0, 159, 54, pages.Kontrol, function()
     if not recording then
         if playing then stopPlay() end
         macro, towers, queue, nextTid = {}, {}, {}, 0
@@ -629,33 +684,38 @@ recBtn = button("Record", 8, 52, 138, main, function()
     end
     refresh()
 end)
-playBtn = button("Play", 154, 52, 138, main, function()
+playBtn = button("PLAY", 165, 0, 159, 54, pages.Kontrol, function()
     if playing then stopPlay() log("Play dihentikan") else startPlay() end
 end)
-autoBtn = button("", 8, 86, 138, main, function()
-    S.autoPlay = not S.autoPlay
-    saveCfg() refresh()
-end)
-repBtn = button("", 154, 86, 138, main, function()
-    S.autoReplay = not S.autoReplay
-    saveCfg() refresh()
-end)
+local info = label(2, 58, 320, 34, pages.Kontrol)
+toggle("Auto Play (Wave 1 / Rejoin)", "autoPlay", 94, "Kontrol")
+toggle("Auto Play Again", "autoReplay", 128, "Kontrol")
+toggle("Auto Start Wave", "autoWave", 162, "Kontrol")
+toggle("Jalan Kesana Kemari", "autoMove", 196, "Kontrol")
 
+-- TAB MAKRO
+local nameBox = make("TextBox", 38, 0, 248, 32, pages.Makro, { Text = S.selected,
+    PlaceholderText = "nama macro", BackgroundColor3 = ITEM, ClearTextOnFocus = false })
+corner(nameBox)
+function getName()
+    local n = nameBox.Text:gsub("[^%w%-_ ]", "")
+    return n ~= "" and n or "macro1"
+end
 local function cycle(dir)
     local list = listMacros()
     if #list == 0 then log("Belum ada macro tersimpan") return end
     local i = table.find(list, nameBox.Text) or 0
     nameBox.Text = list[(i - 1 + dir) % #list + 1]
 end
-button("<", 8, 120, 32, main, function() cycle(-1) end)
-button(">", 260, 120, 32, main, function() cycle(1) end)
-button("Save", 8, 154, 92, main, function() saveMacro(getName()) end)
-button("Load", 104, 154, 92, main, function()
+button("<", 0, 0, 32, 32, pages.Makro, function() cycle(-1) end)
+button(">", 292, 0, 32, 32, pages.Makro, function() cycle(1) end)
+button("Save", 0, 38, 104, 36, pages.Makro, function() saveMacro(getName()) end)
+button("Load", 110, 38, 104, 36, pages.Makro, function()
     if recording then log("Stop record dulu") return end
     stopPlay()
     loadMacro(getName())
 end)
-button("Delete", 200, 154, 92, main, function()
+button("Delete", 220, 38, 104, 36, pages.Makro, function()
     local n = getName()
     if isfile(path(n)) then
         delfile(path(n))
@@ -663,65 +723,58 @@ button("Delete", 200, 154, 92, main, function()
         log("Dihapus: " .. n)
     end
 end)
+label(2, 82, 320, 60, pages.Makro,
+    "Pilih makro dengan < >, lalu tekan Load. Notifikasi hasilnya ada di tab Log.")
 
+-- TAB VOTE
 local function setSpeed(v)
     S.speed = (S.speed == v) and 1 or v
     saveCfg() refresh()
     fire("SetSpeed", S.speed)
     log("Vote speed x" .. S.speed)
 end
-x2Btn = button("", 8, 188, 138, main, function() setSpeed(2) end)
-x3Btn = button("", 154, 188, 138, main, function() setSpeed(3) end)
+toggle("Vote Speed x2", 2, 0, "Vote", function() setSpeed(2) end)
+toggle("Vote Speed x3", 3, 34, "Vote", function() setSpeed(3) end)
 
-giftBtn = button("", 154, 222, 138, main, function()
-    S.autoGift = not S.autoGift
-    saveCfg() refresh()
-end)
-moveBtn = button("", 8, 222, 138, main, function()
-    S.autoMove = not S.autoMove
-    saveCfg() refresh()
-end)
+-- TAB MISC
+toggle("Claim Gift", "autoGift", 0, "Misc")
 
-waveBtn = button("", 8, 256, 284, main, function()
-    S.autoWave = not S.autoWave
-    saveCfg() refresh()
-end)
-
-local box = make("ScrollingFrame", { Position = UDim2.fromOffset(8, 290),
-    Size = UDim2.fromOffset(284, 58), BackgroundColor3 = Color3.new(0, 0, 0),
-    BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(),
-    AutomaticCanvasSize = Enum.AutomaticSize.Y }, main)
-make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, box)
+-- TAB LOG
+local box = make("ScrollingFrame", 0, 0, 324, 228, pages.Log, {
+    BackgroundColor3 = Color3.new(0, 0, 0), ScrollBarThickness = 4, CanvasSize = UDim2.new(),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y })
+corner(box)
+Instance.new("UIListLayout", box).SortOrder = Enum.SortOrder.LayoutOrder
 
 local logN, lines = 0, {}
 log = function(msg)
     logN += 1
-    local l = make("TextLabel", { Text = os.date("%H:%M:%S ") .. msg, LayoutOrder = logN,
-        Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundTransparency = 1, TextWrapped = true, TextSize = 11, Font = Enum.Font.Code,
-        TextColor3 = Color3.fromRGB(200, 255, 200), TextXAlignment = Enum.TextXAlignment.Left }, box)
+    local l = label(0, 0, 0, 0, box, os.date("%H:%M:%S ") .. msg)
+    l.LayoutOrder, l.Size, l.AutomaticSize = logN, UDim2.new(1, -6, 0, 0), Enum.AutomaticSize.Y
+    l.TextSize, l.Font, l.TextColor3 = 11, Enum.Font.Code, Color3.fromRGB(200, 255, 200)
     table.insert(lines, l)
     if #lines > 60 then table.remove(lines, 1):Destroy() end
     task.defer(function() box.CanvasPosition = Vector2.new(0, 1e6) end)
 end
 
 refresh = function()
-    recBtn.Text = recording and "Stop Record" or "Record"
-    recBtn.BackgroundColor3 = recording and RED or GREY
-    playBtn.Text = playing and "Stop Play" or "Play"
-    playBtn.BackgroundColor3 = playing and GREEN or GREY
-    for b, info in pairs({ [autoBtn] = { "Auto Play", S.autoPlay },
-        [repBtn] = { "Auto Replay", S.autoReplay },
-        [x2Btn] = { "Speed x2", S.speed == 2 }, [x3Btn] = { "Speed x3", S.speed == 3 },
-        [moveBtn] = { "Auto Move", S.autoMove },
-        [giftBtn] = { "Auto Gift", S.autoGift },
-        [waveBtn] = { "Auto Start Wave", S.autoWave } }) do
-        b.Text = info[1] .. (info[2] and ": ON" or ": OFF")
-        b.BackgroundColor3 = info[2] and GREEN or GREY
+    recBtn.Text = recording and "STOP REC" or "REC"
+    recBtn.BackgroundColor3 = RED
+    playBtn.Text = playing and "STOP" or "PLAY"
+    playBtn.BackgroundColor3 = GREEN
+    for _, t in ipairs(toggles) do
+        local on
+        if type(t.key) == "number" then on = S.speed == t.key else on = S[t.key] end
+        t.b.Text = t.text .. (on and ": ON" or ": OFF")
+        t.b.BackgroundColor3 = on and GREEN or ITEM
     end
-    status.Text = ("Cash: %s | Wave: %s | Step: %d/%d"):format(tostring(curCash or "?"),
-        tostring(curWave or "?"), playing and stepNow or #macro, #macro)
+    status.Text = ("W%s | $%s | %s"):format(tostring(curWave or "?"), tostring(curCash or "?"),
+        recording and "REC" or playing and "PLAY" or "IDLE")
+    local s = playing and macro[stepNow]
+    info.Text = ("Makro: %s (%d step)\nProgres: %d/%d %s"):format(S.selected, #macro,
+        playing and stepNow or 0, #macro, s and (s.kind .. " " .. s.name) or "")
 end
+showTab("Kontrol")
 
 ---------------- AUTO MOVE (USAP ANALOG) ----------------
 local VIM = game:GetService("VirtualInputManager")
