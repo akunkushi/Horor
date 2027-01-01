@@ -23,7 +23,7 @@ local CONFIG = { CashPath = nil, WavePath = nil }
 local DIR = "HTD_Macro"
 local CFG = DIR .. "/_settings.cfg"
 if not isfolder(DIR) then makefolder(DIR) end
-local S = { selected = "macro1", autoPlay = false, autoReplay = false, autoMove = false, speed = 1 }
+local S = { selected = "macro1", autoPlay = false, autoReplay = false, autoMove = false, autoGift = false, speed = 1 }
 pcall(function()
     if isfile(CFG) then
         for k, v in pairs(Http:JSONDecode(readfile(CFG))) do S[k] = v end
@@ -562,7 +562,7 @@ local function getName()
     return n ~= "" and n or "macro1"
 end
 
-local recBtn, playBtn, autoBtn, repBtn, x2Btn, x3Btn, moveBtn
+local recBtn, playBtn, autoBtn, repBtn, x2Btn, x3Btn, moveBtn, giftBtn
 
 recBtn = button("Record", 8, 52, 138, main, function()
     if not recording then
@@ -622,7 +622,11 @@ end
 x2Btn = button("", 8, 188, 138, main, function() setSpeed(2) end)
 x3Btn = button("", 154, 188, 138, main, function() setSpeed(3) end)
 
-moveBtn = button("", 8, 222, 284, main, function()
+giftBtn = button("", 154, 222, 138, main, function()
+    S.autoGift = not S.autoGift
+    saveCfg() refresh()
+end)
+moveBtn = button("", 8, 222, 138, main, function()
     S.autoMove = not S.autoMove
     saveCfg() refresh()
 end)
@@ -653,7 +657,8 @@ refresh = function()
     for b, info in pairs({ [autoBtn] = { "Auto Play", S.autoPlay },
         [repBtn] = { "Auto Replay", S.autoReplay },
         [x2Btn] = { "Speed x2", S.speed == 2 }, [x3Btn] = { "Speed x3", S.speed == 3 },
-        [moveBtn] = { "Auto Move", S.autoMove } }) do
+        [moveBtn] = { "Auto Move", S.autoMove },
+        [giftBtn] = { "Auto Gift", S.autoGift } }) do
         b.Text = info[1] .. (info[2] and ": ON" or ": OFF")
         b.BackgroundColor3 = info[2] and GREEN or GREY
     end
@@ -716,6 +721,30 @@ task.spawn(function()
                 warned = true
                 log("Auto Move: analog tidak ditemukan")
             end
+        end
+    end
+end)
+
+---------------- AUTO CLAIM GIFT ----------------
+local GIFT_DELAY = 30 -- jeda antar klaim (detik)
+
+task.spawn(function()
+    local nextClaim = 0
+    while alive() do
+        task.wait(1)
+        if S.autoGift and os.clock() >= nextClaim then
+            nextClaim = os.clock() + GIFT_DELAY
+            -- thread terpisah: InvokeServer bisa lama menunggu balasan
+            task.spawn(function()
+                local ok, res = pcall(function()
+                    return Remotes.Rewards:InvokeServer("Gift", nil)
+                end)
+                if not ok then
+                    log("Auto Gift error: " .. tostring(res))
+                elseif res then
+                    log("Gift: " .. tostring(res))
+                end
+            end)
         end
     end
 end)
