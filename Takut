@@ -23,7 +23,7 @@ local CONFIG = { CashPath = nil, WavePath = nil }
 local DIR = "HTD_Macro"
 local CFG = DIR .. "/_settings.cfg"
 if not isfolder(DIR) then makefolder(DIR) end
-local S = { selected = "macro1", autoPlay = false, autoReplay = false, autoMove = false, autoGift = false, speed = 1 }
+local S = { selected = "macro1", autoPlay = false, autoReplay = false, autoMove = false, autoGift = false, autoWave = false, speed = 1 }
 pcall(function()
     if isfile(CFG) then
         for k, v in pairs(Http:JSONDecode(readfile(CFG))) do S[k] = v end
@@ -529,8 +529,8 @@ local function draggable(handle, target)
     end)
 end
 
-local main = make("Frame", { Size = UDim2.fromOffset(300, 320), BackgroundColor3 = DARK,
-    Position = UDim2.new(0.5, -150, 0.5, -160), Visible = false, BorderSizePixel = 0 }, gui)
+local main = make("Frame", { Size = UDim2.fromOffset(300, 354), BackgroundColor3 = DARK,
+    Position = UDim2.new(0.5, -150, 0.5, -177), Visible = false, BorderSizePixel = 0 }, gui)
 local mini = make("TextButton", { Text = "HTD", Size = UDim2.fromOffset(46, 46),
     Position = UDim2.new(0, 10, 0.4, 0), BackgroundColor3 = RED, TextSize = 13,
     TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold }, gui)
@@ -562,7 +562,7 @@ local function getName()
     return n ~= "" and n or "macro1"
 end
 
-local recBtn, playBtn, autoBtn, repBtn, x2Btn, x3Btn, moveBtn, giftBtn
+local recBtn, playBtn, autoBtn, repBtn, x2Btn, x3Btn, moveBtn, giftBtn, waveBtn
 
 recBtn = button("Record", 8, 52, 138, main, function()
     if not recording then
@@ -631,7 +631,12 @@ moveBtn = button("", 8, 222, 138, main, function()
     saveCfg() refresh()
 end)
 
-local box = make("ScrollingFrame", { Position = UDim2.fromOffset(8, 256),
+waveBtn = button("", 8, 256, 284, main, function()
+    S.autoWave = not S.autoWave
+    saveCfg() refresh()
+end)
+
+local box = make("ScrollingFrame", { Position = UDim2.fromOffset(8, 290),
     Size = UDim2.fromOffset(284, 58), BackgroundColor3 = Color3.new(0, 0, 0),
     BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(),
     AutomaticCanvasSize = Enum.AutomaticSize.Y }, main)
@@ -658,7 +663,8 @@ refresh = function()
         [repBtn] = { "Auto Replay", S.autoReplay },
         [x2Btn] = { "Speed x2", S.speed == 2 }, [x3Btn] = { "Speed x3", S.speed == 3 },
         [moveBtn] = { "Auto Move", S.autoMove },
-        [giftBtn] = { "Auto Gift", S.autoGift } }) do
+        [giftBtn] = { "Auto Gift", S.autoGift },
+        [waveBtn] = { "Auto Start Wave", S.autoWave } }) do
         b.Text = info[1] .. (info[2] and ": ON" or ": OFF")
         b.BackgroundColor3 = info[2] and GREEN or GREY
     end
@@ -745,6 +751,20 @@ task.spawn(function()
                     log("Gift: " .. tostring(res))
                 end
             end)
+        end
+    end
+end)
+
+---------------- AUTO START WAVE ----------------
+local SKIP_DELAY = 3 -- jeda antar kirim (detik)
+
+task.spawn(function()
+    while alive() do
+        task.wait(SKIP_DELAY)
+        -- hanya saat match berlangsung (wave terbaca dan belum selesai)
+        if S.autoWave and curWave and not ended then
+            local ok, err = pcall(fire, "SkipWait")
+            if not ok then log("Auto Wave error: " .. tostring(err)) end
         end
     end
 end)
