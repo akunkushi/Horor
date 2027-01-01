@@ -47,6 +47,57 @@ local function toNumber(v)
     return tonumber(n) * mult
 end
 
+local function clean(t) return (t:gsub("<[^>]->", ""):lower()) end
+
+local function chain(d) -- nama label + 3 induknya
+    local out, o = "", d
+    for _ = 1, 4 do
+        if not o or o == PG then break end
+        out = out .. " " .. o.Name:lower()
+        o = o.Parent
+    end
+    return out
+end
+
+local function shown(g)
+    while g and g ~= PG do
+        if g:IsA("GuiObject") and not g.Visible then return false end
+        if g:IsA("ScreenGui") and not g.Enabled then return false end
+        g = g.Parent
+    end
+    return true
+end
+
+local function has(str, words)
+    for _, w in ipairs(words) do
+        if str:find(w) then return true end
+    end
+    return false
+end
+
+-- baca langsung dari teks yang tampil di layar
+local function findGui(isWave)
+    for _, d in ipairs(PG:GetDescendants()) do
+        if (d:IsA("TextLabel") or d:IsA("TextButton")) and shown(d) then
+            local text, names = clean(d.Text), chain(d)
+            if isWave then
+                if text:match("wave%s*:?%s*%d+") then
+                    return function()
+                        return d.Parent and clean(d.Text):match("wave%s*:?%s*(%d+)")
+                    end
+                elseif names:find("wave") and (text:match("^%s*%d+%s*$")
+                    or text:match("^%s*%d+%s*/%s*%d+%s*$")) then
+                    return function() return d.Parent and clean(d.Text):match("%d+") end
+                end
+            elseif text:match("^%s*%$?%s*%d[%d,%.]*%s*[km]?%s*$")
+                and has(names, { "cash", "coin", "money" })
+                and not has(names, { "price", "cost", "unit", "slot", "shop", "reward" }) then
+                return function() return d.Parent and clean(d.Text) end
+            end
+        end
+    end
+end
+
 local function findSource(names, isWave)
     for _, root in ipairs({ LP, RS, workspace }) do
         for _, n in ipairs(names) do
@@ -96,7 +147,7 @@ local function read(kind)
         lastScan[kind] = os.clock()
         local names = kind == "wave" and { "Wave", "CurrentWave", "wave" }
             or { "Cash", "Money", "cash", "money" }
-        sources[kind] = findSource(names, kind == "wave")
+        sources[kind] = findGui(kind == "wave") or findSource(names, kind == "wave")
     end
 end
 
