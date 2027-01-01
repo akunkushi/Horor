@@ -863,12 +863,29 @@ end)
 local SKIP_DELAY = 3 -- jeda antar kirim (detik)
 
 task.spawn(function()
+    local lastMsg = ""
+    local function report(msg) -- log hanya saat status berubah
+        if msg ~= lastMsg then lastMsg = msg log(msg) end
+    end
     while alive() do
         task.wait(SKIP_DELAY)
-        -- hanya saat match berlangsung (wave terbaca dan belum selesai)
-        if S.autoWave and curWave and not ended then
-            local ok, err = pcall(fire, "SkipWait")
-            if not ok then log("Auto Wave error: " .. tostring(err)) end
+        if not S.autoWave then
+            lastMsg = ""
+        elseif ended then
+            report("Auto Wave: menunggu, layar match selesai terdeteksi")
+        else
+            -- tidak menunggu wave terbaca: sebelum wave 1 tulisannya bisa belum ada
+            local r = Remotes:FindFirstChild("SkipWait")
+            if not r then
+                report("Auto Wave: remote SkipWait tidak ditemukan")
+            elseif r:IsA("RemoteFunction") then
+                report("Auto Wave: memanggil SkipWait (Function)")
+                task.spawn(function() pcall(r.InvokeServer, r) end)
+            else
+                report("Auto Wave: mengirim SkipWait")
+                local ok, err = pcall(r.FireServer, r)
+                if not ok then report("Auto Wave error: " .. tostring(err)) end
+            end
         end
     end
 end)
